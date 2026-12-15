@@ -1,0 +1,6 @@
+# never commit TLS keys
+certs/
+*.key
+*.crt
+*.log
+__pycache__/
