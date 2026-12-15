@@ -11,6 +11,7 @@ client --HTTPS--> Service :443 --> tls-proxy (socat) :8443 --HTTP, inside the po
 | Path | Purpose |
 |---|---|
 | `Dockerfile` | Image for the app and the TLS proxy, runs as a non-root user |
+| `kind-config.yaml` | Local cluster that exposes the Service on `localhost:8443` |
 | `k8s/` | Deployment (2 replicas) and NodePort Service |
 | `.github/workflows/ci-cd.yaml` | Test, build and push to GHCR, deploy to kind, test over HTTPS |
 | `scripts/create-tls-secret.sh` | Creates a self-signed certificate and the Kubernetes Secret |
@@ -24,19 +25,13 @@ Needs Docker, [kind](https://kind.sigs.k8s.io/), kubectl, openssl and Python 3.
 
 ```bash
 docker build -t wisecow:local .
-kind create cluster --wait 120s
+kind create cluster --config kind-config.yaml --wait 120s
 kind load docker-image wisecow:local
 
 bash scripts/create-tls-secret.sh
 kubectl apply -f k8s/
 kubectl rollout status deployment/wisecow
 
-kubectl port-forward service/wisecow 8443:443
-```
-
-In a second terminal:
-
-```bash
 curl --cacert certs/tls.crt https://localhost:8443
 bash tests/smoke_test.sh https://localhost:8443 certs/tls.crt
 ```
