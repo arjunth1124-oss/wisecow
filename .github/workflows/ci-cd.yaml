@@ -1,0 +1,81 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh tests/*.sh
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  build-and-push:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push the image
+        id: build
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"   # registry names must be lower case
+          image="$repo:$GITHUB_SHA"
+          docker build -t "$image" -t "$repo:latest" .
+          docker push "$image"
+          docker push "$repo:latest"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+  # Deploys the image that was just pushed. The target is a temporary kind
+  # cluster inside the runner, so no cloud account is needed.
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.build-and-push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pull the pushed image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$IMAGE"
+      - name: Create the cluster
+        run: |
+          kind create cluster --wait 120s
+          kind load docker-image "$IMAGE"
+      - name: Deploy
+        run: |
+          bash scripts/create-tls-secret.sh
+          sed -i "s|image: wisecow:local|image: $IMAGE|" k8s/deployment.yaml
+          kubectl apply -f k8s/
+          kubectl rollout status deployment/wisecow --timeout=180s
+      - name: Test the deployment over HTTPS
+        run: |
+          kubectl port-forward service/wisecow 8443:443 &
+          sleep 5
+          bash tests/smoke_test.sh https://localhost:8443 certs/tls.crt
+          python3 scripts/app_health.py https://localhost:8443 --cacert certs/tls.crt --count 3 --interval 1 --retries 3
+      - name: Show details on failure
+        if: failure()
+        run: |
+          kubectl get pods -o wide
+          kubectl describe pods
+          kubectl logs -l app=wisecow --all-containers --tail=50
