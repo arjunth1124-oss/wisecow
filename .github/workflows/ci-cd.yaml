@@ -59,7 +59,7 @@ jobs:
           docker pull "$IMAGE"
       - name: Create the cluster
         run: |
-          kind create cluster --wait 120s
+          kind create cluster --wait 120s --config kind-config.yaml
           kind load docker-image "$IMAGE"
       - name: Deploy
         run: |
@@ -69,8 +69,6 @@ jobs:
           kubectl rollout status deployment/wisecow --timeout=180s
       - name: Test the deployment over HTTPS
         run: |
-          kubectl port-forward service/wisecow 8443:443 &
-          sleep 5
           bash tests/smoke_test.sh https://localhost:8443 certs/tls.crt
           python3 scripts/app_health.py https://localhost:8443 --cacert certs/tls.crt --count 3 --interval 1 --retries 3
       - name: Show details on failure
