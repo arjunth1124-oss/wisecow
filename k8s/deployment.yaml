@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wisecow
+  labels:
+    app: wisecow
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: wisecow
+  template:
+    metadata:
+      labels:
+        app: wisecow
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # 1) The application, plain HTTP on 4499 (not exposed by the Service)
+        - name: wisecow
+          image: wisecow:local # the CI/CD pipeline replaces this with the pushed image
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 4499
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 250m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+
+        # 2) TLS proxy: accepts HTTPS on 8443, forwards to the app on localhost
+        - name: tls-proxy
+          image: wisecow:local
+          imagePullPolicy: IfNotPresent
+          command: ["socat"]
+          args:
+            - "OPENSSL-LISTEN:8443,fork,reuseaddr,cert=/tls/tls.crt,key=/tls/tls.key,verify=0,openssl-min-proto-version=TLS1.2"
+            # wisecow closes its port briefly between requests, so retry the connection
+            - "TCP:127.0.0.1:4499,retry=50,interval=0.1"
+          ports:
+            - name: https
+              containerPort: 8443
+          # Going through HTTPS checks the proxy and the app together
+          readinessProbe:
+            httpGet: { path: /, port: https, scheme: HTTPS }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: https }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 20m, memory: 16Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: work
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: tls
+          secret:
+            secretName: wisecow-tls
+            defaultMode: 0440
